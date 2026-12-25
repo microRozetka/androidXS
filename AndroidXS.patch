@@ -1,3 +1,55 @@
+diff --git a/scripts/build_angle_ios.sh b/scripts/build_angle_ios.sh
+index 4e337b7..1f39fb0 100755
+--- a/scripts/build_angle_ios.sh
++++ b/scripts/build_angle_ios.sh
+@@ -15,6 +15,8 @@ set -euo pipefail
+ HUSK_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ GPU="$HUSK_ROOT/third_party/gpu"
+ WK="$GPU/webkit"
++# This revision was source-checked for the configurable WebGPU backend.
++WEBKIT_REVISION=f63194ee7a80d46438cf8f8585722783070f9f60
+ PREFIX="$HUSK_ROOT/build/ios-arm64/sysroot"
+ LOG="$HUSK_ROOT/build/logs/angle-build.log"
+ mkdir -p "$GPU" "$(dirname "$LOG")"
+@@ -25,6 +27,14 @@ if [ ! -d "$WK" ]; then
+         https://github.com/WebKit/WebKit.git "$WK"
+ fi
+ 
++# Do not silently follow WebKit main; build this exact source revision.
++if [ "$(git -C "$WK" rev-parse HEAD)" != "$WEBKIT_REVISION" ]; then
++    git -C "$WK" fetch --depth 1 --filter=blob:none origin "$WEBKIT_REVISION"
++    git -C "$WK" checkout --detach "$WEBKIT_REVISION"
++fi
++[ "$(git -C "$WK" rev-parse HEAD)" = "$WEBKIT_REVISION" ]
++echo "==> WebKit revision: $WEBKIT_REVISION (WebGPU backend disabled)"
++
+ # Configurations and Tools/ccache are not optional: the ANGLE xcconfigs include
+ # ../../../../Tools/ccache/ccache.xcconfig, and the build fails to even start
+ # without it.
+@@ -65,6 +75,7 @@ angle_build () {
+         -sdk iphoneos -arch arm64 -configuration Release \
+         WEBCORE_LIBRARY_DIR="/usr/local/lib" NORMAL_UMBRELLA_FRAMEWORKS_DIR="" \
+         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
++        ENABLE_WEBGL_WEBGPU=NO \
+         WK_AVAILABILITY_OVERLAY_FLAGS="" WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS="" \
+         IPHONEOS_DEPLOYMENT_TARGET="15.5" \
+         OTHER_CFLAGS='$(inherited) -Wno-unguarded-availability-new' \
+@@ -115,3 +126,15 @@ install_name_tool -id "@rpath/libANGLE-shared.dylib" "$PREFIX/lib/libANGLE-share
+ echo "==> staged $(ls -lh "$PREFIX/lib/libANGLE-shared.dylib" | awk '{print $5}') to $PREFIX/lib"
+ otool -D "$PREFIX/lib/libANGLE-shared.dylib" | tail -1
+ echo "==> standard EGL entry points exported: $(nm -g "$PREFIX/lib/libANGLE-shared.dylib" | grep -c ' T _egl')"
++
++# This standalone EGL/GLES build uses Metal, not the private WebGPU framework.
++otool -L "$PREFIX/lib/libANGLE-shared.dylib" > "$GPU/angle-dependencies.txt"
++cat "$GPU/angle-dependencies.txt"
++if grep -q 'WebGPU.framework' "$GPU/angle-dependencies.txt"; then
++    echo "Unexpected dependency on WebGPU.framework" >&2
++    exit 1
++fi
++nm -g "$PREFIX/lib/libANGLE-shared.dylib" > "$GPU/angle-exports.txt"
++for symbol in eglGetProcAddress eglInitialize eglChooseConfig; do
++    grep -q " T _${symbol}$" "$GPU/angle-exports.txt" || { echo "Missing EGL export: $symbol" >&2; exit 1; }
++done
 diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
 index da8e595..6c7b3f0 100755
 --- a/scripts/package_ipa.sh
