@@ -1,0 +1,52 @@
+name: Build Android XS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Check out build files
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h .
+          for formula in meson ninja pkgconf xcodegen qemu cmake; do
+            brew list --versions "$formula" >/dev/null || brew install "$formula"
+          done
+          rustup target add aarch64-apple-ios
+          for tool in git xcodebuild xcodegen meson ninja pkg-config python3 qemu-img rustup cmake; do
+            command -v "$tool"
+          done
+          df -h .
+      - name: Build pinned Husk fork
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./build-on-mac.sh
+          test -s AndroidXS.ipa
+          unzip -tq AndroidXS.ipa
+          shasum -a 256 AndroidXS.ipa > AndroidXS.ipa.sha256
+      - name: Record remaining free space
+        if: always()
+        run: df -h .
+      - name: Upload IPA and checksum
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AndroidXS-IPA
+          path: |
+            AndroidXS.ipa
+            AndroidXS.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
