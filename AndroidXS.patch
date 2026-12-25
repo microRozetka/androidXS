@@ -1,0 +1,165 @@
+diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
+index da8e595..6c7b3f0 100755
+--- a/scripts/package_ipa.sh
++++ b/scripts/package_ipa.sh
+@@ -137,7 +137,7 @@ fi
+ # @rpath/libANGLE-shared.dylib". Everything else in this validation passed. A
+ # check that covers one of two required libraries is a check that reports
+ # success on a bundle that cannot launch.
+-for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib; do
++for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib; do
+     if [ ! -f "$APP/Frameworks/$lib" ]; then
+         echo "  MISSING  Frameworks/$lib" >&2
+         rc=1
+diff --git a/src/app/Husk/ContentView.swift b/src/app/Husk/ContentView.swift
+index 86369d5..b9f9914 100644
+--- a/src/app/Husk/ContentView.swift
++++ b/src/app/Husk/ContentView.swift
+@@ -51,8 +51,8 @@ struct ContentView: View {
+             // Android is then a matter of hiding what is over it, which is also
+             // why it appears instantly rather than reloading.
+             TabView(selection: tabSelection) {
+-                HomeView()
+-                    .tabItem { Label("Home", systemImage: "house.fill") }
++                androidLanding
++                    .tabItem { Label("Android", systemImage: "iphone") }
+                     .tag(HuskTab.home)
+ 
+                 LibraryScreen()
+@@ -234,6 +234,51 @@ struct ContentView: View {
+         }
+     }
+ 
++    // Guest-first entry point. All buttons drive the existing QEMU guest.
++    private var androidLanding: some View {
++        ScrollView {
++            VStack(alignment: .leading, spacing: 18) {
++                Text("Android XS").font(.largeTitle.bold())
++                Text("LineageOS · local guest").font(.headline)
++                Text("Android runs in this app. Your iOS installation is unchanged.")
++                    .foregroundStyle(.secondary)
++                if started && runner.isRunning {
++                    Button("Show Android") { showGuestScreen = true }
++                        .buttonStyle(.borderedProminent)
++                } else {
++                    switch guest.state {
++                    case .missing:
++                        Text("Download the Android system first (a large download; use Wi-Fi).")
++                        Button("Download Android") { guest.download() }
++                            .buttonStyle(.borderedProminent)
++                    case .downloading(let progress, _, _):
++                        ProgressView(value: min(max(progress, 0), 1))
++                        Text("Downloading Android…")
++                    case .installing:
++                        ProgressView("Preparing Android…")
++                    case .ready:
++                        Button("Start Android") { confirmAndroid = true }
++                            .buttonStyle(.borderedProminent)
++                        Text("Full Android requires JIT. Enable it with StikDebug, then retry Start if needed. A cold boot can take several minutes.")
++                            .foregroundStyle(.secondary)
++                    case .failed(let reason):
++                        Text(reason).foregroundStyle(.red)
++                        Button("Retry download") { guest.download() }
++                            .buttonStyle(.borderedProminent)
++                    }
++                }
++                Button("Logs") { showLogs = true }
++                    .buttonStyle(.bordered)
++                Button("Settings") { router.tab = .settings }
++                    .buttonStyle(.bordered)
++                Text("Experimental, unofficial Husk-based prototype; XS Max boot not yet tested.")
++                    .font(.footnote).foregroundStyle(.secondary)
++            }
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .padding(24)
++        }
++    }
++
+     /// The selected tab. Choosing the tab already shown takes Home or the Library back to its top, as a tab bar does.
+     private var tabSelection: Binding<HuskTab> {
+         Binding(get: { router.tab }, set: { tab in
+@@ -367,6 +412,7 @@ struct ContentView: View {
+         started = true
+         router.androidStarted = true
+         QemuRunner.shared.start()
++        showGuestScreen = true
+         // Start probing the bridge now, not when the library happens to be
+         // opened. isReady is only ever set here, and under the old screen-based
+         // navigation this was called when someone chose library mode -- so with
+diff --git a/src/app/Husk/HuskApp.swift b/src/app/Husk/HuskApp.swift
+index da6686e..4a69d2a 100644
+--- a/src/app/Husk/HuskApp.swift
++++ b/src/app/Husk/HuskApp.swift
+@@ -74,6 +74,8 @@ struct HuskApp: App {
+ 
+         // Android no longer starts by itself unless someone turns that on: once, for everyone who had it from the old default.
+         let d = UserDefaults.standard
++        // Shipped snapshot pins 4096 MiB of guest RAM. Cold-boot on XS Max instead.
++        d.register(defaults: ["husk.downloadSnapshot": false, "husk.autoSave": false])
+         if !d.bool(forKey: "husk.autoStart.offByDefault") {
+             d.set(false, forKey: "husk.autoStart")
+             d.set(true, forKey: "husk.autoStart.offByDefault")
+diff --git a/src/app/Husk/Info.plist b/src/app/Husk/Info.plist
+index efb0e6c..2d5f8ee 100644
+--- a/src/app/Husk/Info.plist
++++ b/src/app/Husk/Info.plist
+@@ -11,7 +11,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Husk</string>
++	<string>Android XS</string>
+ 	<key>CFBundleDocumentTypes</key>
+ 	<array>
+ 		<dict>
+diff --git a/src/app/Husk/QemuRunner.swift b/src/app/Husk/QemuRunner.swift
+index 98bcd0f..4db3f52 100644
+--- a/src/app/Husk/QemuRunner.swift
++++ b/src/app/Husk/QemuRunner.swift
+@@ -984,7 +984,8 @@ final class QemuRunner: ObservableObject {
+         // fallen by that much -- subtracting again charged for it twice and cut
+         // the guest from 1906 MiB to 1650.
+         let jitStillToCome = JITBootstrap.prewarmed ? 0 : jitMiB
+-        let anonymousTarget = max(1024, min(6144,
++        let guestLimitMiB = physMiB <= 4096 ? 1536 : 6144
++        let anonymousTarget = max(1024, min(guestLimitMiB,
+             availableMiB - safetyMarginMiB - jitStillToCome - qemuOverheadMiB))
+ 
+         // With a file-backed RAM block the arithmetic above is the wrong shape:
+@@ -1015,7 +1016,7 @@ final class QemuRunner: ObservableObject {
+         // made for it -- the address space is there, the file maps and writes
+         // -- and then killed qemu_init three times regardless. Whatever objects
+         // to it is not something this code can see, so it is simply not offered.
+-        var candidates = [5120, 4096, 3584, 3072, 2560, 2048]
++        var candidates = physMiB <= 4096 ? [1536, 1280, 1024] : [5120, 4096, 3584, 3072, 2560, 2048]
+ 
+         // Fold a failed attempt into the permanent floor before using it.
+         if let attempted = readInt(ramAttemptPath), readInt(ramProvenPath) != attempted {
+diff --git a/src/app/project.yml b/src/app/project.yml
+index 6f02bdc..cd5a89c 100644
+--- a/src/app/project.yml
++++ b/src/app/project.yml
+@@ -13,7 +13,7 @@ settings:
+     # The app and its JIT helper extension follow this together: the helper's
+     # identifier has to sit under the app's. Change this, not
+     # PRODUCT_BUNDLE_IDENTIFIER.
+-    HUSK_BUNDLE_IDENTIFIER: com.husk.app
++    HUSK_BUNDLE_IDENTIFIER: dev.androidxs.prototype
+     # The app's entitlements only. A signed development build has to drop
+     # dynamic-codesigning, which Apple will not provision; overriding this
+     # rather than CODE_SIGN_ENTITLEMENTS keeps the override off the helper.
+@@ -150,13 +150,7 @@ targets:
+         embed: true
+         codeSign: true
+         link: false
+-      # The PS4 layer: Bachata-S4's core (branch husk) on husk-fex's FEXCore, as one dylib exporting husk_console_module_v1.
+-      # Built by scripts/build_ps4_ios.sh. Embedded, not linked: it needs iOS 17.4 and is opened by path only there
+-      # (PS4Store.moduleURL), by the console host (src/translation-layer-next/husk-console-host.c).
+-      - framework: ../../build/ios-arm64/lib/libhuskps4.dylib
+-        embed: true
+-        codeSign: true
+-        link: false
++      # Android XS: omit the optional, dynamically loaded PS4 module.
+     preBuildScripts:
+       - name: Stage guest image
+         # The Phase 0 guest is far too large for git, so it is fetched rather than
