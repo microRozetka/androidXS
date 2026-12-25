@@ -1,6 +1,12 @@
 name: Build Android XS IPA
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'AndroidXS.patch'
+      - 'build-on-mac.sh'
 permissions:
   contents: read
 jobs:
@@ -29,6 +35,22 @@ jobs:
             command -v "$tool"
           done
           df -h .
+      - name: Prepare Python code generators
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/androidxs-python"
+          "$RUNNER_TEMP/androidxs-python/bin/python" -m pip install --disable-pip-version-check 'PyYAML>=6,<7' 'Mako>=1.3,<2' 'packaging>=23'
+          echo "$RUNNER_TEMP/androidxs-python/bin" >> "$GITHUB_PATH"
+      - name: Verify Python modules used by Meson
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys, yaml, mako, packaging; print(sys.executable, yaml.__version__, mako.__version__, packaging.__version__)'
+          test "$(command -v python3)" = "$RUNNER_TEMP/androidxs-python/bin/python3"
+          mkdir -p "$RUNNER_TEMP/androidxs-python-check"
+          printf "%s\n" "project('python-deps-check')" "import('python').find_installation('python3', modules: ['yaml', 'mako', 'packaging'])" > "$RUNNER_TEMP/androidxs-python-check/meson.build"
+          /opt/homebrew/bin/meson setup "$RUNNER_TEMP/androidxs-python-check/build" "$RUNNER_TEMP/androidxs-python-check"
       - name: Build pinned Husk fork
         shell: bash
         run: |
